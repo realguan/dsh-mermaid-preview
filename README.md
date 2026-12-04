@@ -188,6 +188,12 @@ Mermaid 引擎**随包附带**（`dist/client.mermaid.js`），由 dsh 自己的
 卡片头部左侧显示图表类型（`flowchart` / `gantt` / `C4Container` …）而不是「代码块」，
 壳层那条通用横幅被属性隐藏，不会出现两行头。
 
+**🂠 一个围栏一张卡片**
+dsh 没有渲染器注册表，当另一个客户端插件也认 `mermaid` 时，两张卡片会叠在同一个块上。
+0.6.1 起插件在看到围栏的瞬间同步**认领**（`data-dsh-mermaid-claim`），并按
+dsh-agy-link 扫描器自身的跳过属性 `data-agy-mermaid-skip` 让对方退让；对方先画出来的
+卡片与晚到的异步渲染都会被清掉，卸载时再把围栏交还。
+
 **🛟 失败不吓人**
 引擎缺失或语法错误时保留源码，给一条安静的提示条（一句人话 + 可展开的解析器详情），
 文本一改就自动重试。流式输出中途的半截围栏静默退避重试，不弹错误。
@@ -215,13 +221,15 @@ dsh 的 Markdown 渲染器把围栏渲染成 `.md-code-block`：头部是
 语言（含 `mermaid`），头部只显示通用文案，正文是纯 `<pre>`。
 
 插件用 `MutationObserver` 找到「正文首元素是 `<pre>`」的块，再判围栏首条语句是不是
-mermaid 语句；命中后按需加载引擎，把 SVG 注入追加在块尾部的容器，并用一个属性隐藏原
-正文 —— **从不替换或删除 React 拥有的节点**。
+mermaid 语句。命中即**同步认领**这个围栏（写 claim 与跳过属性，让另一个也认
+`mermaid` 的渲染器退让），然后按需加载引擎，把 SVG 注入追加在块尾部的容器，并用一个
+属性隐藏原正文 —— **从不替换或删除 React 拥有的节点**。
 
 ```mermaid
 flowchart LR
     A[Markdown 渲染器<br/>输出 .md-code-block] -->|MutationObserver + 250ms 静默| B{未高亮围栏<br/>且首条语句是 mermaid?}
-    B -->|是| C[按需加载随包附带的引擎]
+    B -->|是| B2[同步认领围栏<br/>其它渲染器退让]
+    B2 --> C[按需加载随包附带的引擎]
     C --> D[mermaid.render<br/>securityLevel strict]
     D --> E[SVG 注入块尾容器<br/>原正文按属性隐藏]
     E --> F[保留横幅 + 复制按钮<br/>可切换 图表/源码]
@@ -247,6 +255,20 @@ flowchart LR
    `window.__DSH_BOOT__.entries.map(e => e.id)`，应包含 `dsh-mermaid-preview`。
 
 前两条都过了还是不出图，就是**没重启**。替换已装包的同名代码需要重启，不是热更新。
+
+### 同一张图渲染了两次
+
+dsh 0.2.x 自身**不渲染** mermaid（全量搜 `@deepseek-ai/*` 没有任何渲染实现），所以第二张
+带「查看源码」的卡片通常来自同 profile 里另外安装的 mermaid 渲染插件，最常见的是
+`dsh-agy-link`（它也全局扫描 `.md-code-block`）。
+
+0.6.1 起本插件识别到围栏就同步认领：写 `data-dsh-mermaid-claim` 与
+`data-agy-mermaid-skip="true"`（后者是 dsh-agy-link 扫描器自己的跳过语义），并清掉对方
+已经画出的卡片和晚到的异步渲染。升级到 0.6.1 并**重启客户端**后应只剩一张。
+
+仍然重复时：确认已装包 `package.json` 的 version ≥ 0.6.1；在控制台看该代码块是否带
+`data-dsh-mermaid-claim="1"`；若第二个渲染器既不读 `data-agy-mermaid-skip` 也没有可协商
+的开关，需要它自己支持同样的协议，或由 dsh 未来提供渲染器注册表。
 
 ### 报「图表引擎未找到」
 

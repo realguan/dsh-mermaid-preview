@@ -5,6 +5,57 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-04
+
+一个围栏，一张卡片。dsh 没有渲染器注册表，两个都认 `mermaid` 的客户端插件
+（本插件与 dsh-agy-link 0.6.x）会各自装饰同一个 `.md-code-block`，读者因此看到
+两张图 —— 上面是本插件的卡片，下面另一张带「查看源码」按钮。这一版把**识别**
+同时变成**认领**：先看到围栏的一方同步写下所有权，另一方按它已经支持的跳过属性
+退让。
+
+> 先澄清一点：dsh 0.2.3 自己并没有 mermaid 渲染器（`@deepseek-ai/*` 的全量搜索
+> 没有任何渲染实现），截图下面那张卡片来自同 profile 里安装的 dsh-agy-link。
+
+### Fixed
+
+- **同一围栏只渲染一次。** 识别到 mermaid 围栏时，同步在 `.md-code-block` 上写
+  `data-dsh-mermaid-claim="1"` 与 `data-agy-mermaid-skip="true"`。后者是
+  dsh-agy-link 扫描器自己的跳过语义
+  （`.md-code-block:not([data-agy-mermaid-skip="true"])`），所以它会主动不再接管
+  这个围栏。认领发生在 250ms 静默窗口之前、引擎加载之前，抢在对方的 150ms
+  防抖之前，谁先看到谁负责。
+- **已经画出来的第二张卡片会被清掉。** 认领时同时移除对方留在块上的
+  `data-agy-mermaid` / `-sig` / `-pending` / `-view` 属性与
+  `[data-agy-mermaid-svg]` 挂载。`data-agy-mermaid="done"` 还会通过对方的样式表
+  隐藏源码，所以属性必须一起清；否则切到「源码」视图会看到空白。
+- **晚到的异步渲染也会被拦下。** 对方可能在本插件认领前就开始渲染，完成时才写
+  `done` 并挂上卡片。主 `MutationObserver` 现在额外观察这几个协议属性与子节点：
+  已认领的块上一旦出现对方的状态或挂载，立即清掉，不会在几秒后重新冒出第二张图。
+  清理之前还有一条 CSS 兜底（`[data-dsh-mermaid-claim] [data-agy-mermaid-svg]`
+  隐藏），所以即使卡片先到一帧也不会闪出来。
+- **卸载交还围栏。** `dispose` 时移除 claim 与跳过标记，让围栏回到其它渲染器
+  手里 —— 卸载本插件不应该让图永久消失。
+
+### Changed
+
+- **调度即认领。** `MutationObserver` 每次为块排渲染时先同步认领，不等 250ms
+  静默窗口；流式过程中才长成 mermaid 的块由 `renderBlock()` 兜底认领（此时对方
+  可能已抢先画了一张，认领会先清掉它再建本插件的卡片）。
+- **观测范围仍然很窄。** 新的 `attributes` 观察只带
+  `attributeFilter: [data-agy-mermaid-skip, ...对方状态属性]`，普通属性写入与
+  本插件自己 `data-dsh-mermaid*` 的写入都不进回调；渲染路径没有新增每帧成本。
+- **`npm run check` 增加互操作断言。** claim 名、跳过属性名/值、对方状态属性
+  集合、挂载选择器都被钉成字符串常量测试 —— 这是与另一个包的契约，改名不能悄悄
+  把第二张图带回来。
+
+### 说明
+
+- 仍然**不改名、不移动、不删除 React 拥有的节点**：认领只是在代码块上写两个
+  可逆属性；对方挂载节点是对方扫描时创建的装饰节点（它自己的清理路径也删这类
+  节点），且只在对方已经开始渲染的竞态下才会被删。
+- 认领后若本插件引擎缺失或渲染失败，围栏仍归本插件（会显示错误提示条，
+  而不是把图偷偷交给另一个渲染器）——这是「一个围栏一个所有者」的取舍。
+
 ## [0.6.0] - 2026-10-20
 
 一版四件事：**少渲染**（屏幕外不渲染、SVG 缓存、陈旧保护）、

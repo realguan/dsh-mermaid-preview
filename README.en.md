@@ -198,6 +198,14 @@ The card header shows the diagram type (`flowchart` / `gantt` / `C4Container` �
 instead of "Code", and the shell's generic banner is hidden by attribute — no double
 header.
 
+**🂠 One fence, one card**
+dsh has no renderer registry, so when another client plugin also recognizes `mermaid`
+two cards land on the same block. Since 0.6.1 the plugin **claims** each fence the
+moment it sees it (`data-dsh-mermaid-claim`) and asks the other renderer to yield via
+`data-agy-mermaid-skip`, the skip attribute dsh-agy-link's own scanner already honours.
+A card it painted earlier, or a late async render, is cleared; disposal hands the
+fence back.
+
 **🛟 Fails softly**
 A missing engine or a syntax error keeps the source and shows one calm note (a human
 sentence plus expandable parser detail); editing the fence retries. Half-written fences
@@ -230,15 +238,17 @@ a `[data-code-block-content]` body. For a language shiki does not know (includin
 `mermaid`) the header shows a generic label and the body is a plain `<pre>`.
 
 The plugin uses a `MutationObserver` to find blocks whose body's first element is that
-`<pre>`, checks whether the fence's first statement opens a Mermaid diagram, then loads
-the engine on demand and injects the SVG into a holder appended **after** React's
-children — hiding the original body with an attribute instead of replacing any
-React-owned node.
+`<pre>` and checks whether the fence's first statement opens a Mermaid diagram. On a
+match it **claims the fence synchronously** (claim plus skip attributes, so another
+renderer that also recognizes `mermaid` yields), then loads the engine on demand and
+injects the SVG into a holder appended **after** React's children — hiding the original
+body with an attribute instead of replacing any React-owned node.
 
 ```mermaid
 flowchart LR
     A["Markdown renderer<br/>emits .md-code-block"] -->|MutationObserver + 250ms quiet| B{"unhighlighted fence<br/>and a mermaid statement?"}
-    B -->|yes| C["load the bundled engine"]
+    B -->|yes| B2["claim the fence<br/>other renderers yield"]
+    B2 --> C["load the bundled engine"]
     C --> D["mermaid.render<br/>securityLevel strict"]
     D --> E["SVG into the holder<br/>original body hidden"]
     E --> F["banner + copy button<br/>diagram / source toggle"]
@@ -268,6 +278,23 @@ Check these in order:
    `dsh-mermaid-preview`.
 4. **Did you restart?** Replacing an installed package's code needs a restart — hot
    reload is not enough for a new bundle.
+
+### The same diagram renders twice
+
+dsh 0.2.x does **not** render mermaid itself (a full search of `@deepseek-ai/*` finds no
+renderer), so the second card with "View source" normally comes from another mermaid
+renderer installed in the same profile — most often `dsh-agy-link`, which also scans
+every `.md-code-block`.
+
+Since 0.6.1 this plugin claims a fence the moment it recognizes it: it writes
+`data-dsh-mermaid-claim` and `data-agy-mermaid-skip="true"` (the skip attribute
+dsh-agy-link's own scanner honours), and clears a card that renderer already painted or
+completes late. Upgrade to 0.6.1 and **restart the client**; only one card should remain.
+
+If both still appear: check that the installed `package.json` says version ≥ 0.6.1, and in
+the console confirm the block carries `data-dsh-mermaid-claim="1"`. A different renderer
+that neither reads the skip attribute nor offers a switch needs to adopt the same
+protocol, or dsh needs a real renderer registry.
 
 ### "Mermaid engine not found"
 

@@ -229,6 +229,36 @@ for (const [code, expected] of cases) {
   check(`detect ${JSON.stringify(code.slice(0, 32))} → ${expected}`, actual === expected, `got ${actual}`)
 }
 
+// ---- 5b. cross-renderer ownership protocol ---------------------------------
+// One fence, one card: dsh-agy-link 0.6.x renders `mermaid` fences too and skips
+// `.md-code-block[data-agy-mermaid-skip="true"]`, which makes this exact
+// attribute and value a contract with another package, not an implementation
+// detail. The claim and cleanup names are checked the same way, so a rename
+// cannot silently bring the second card back.
+check('interop: claim attribute', __test.CLAIM === 'data-dsh-mermaid-claim', __test.CLAIM)
+check('interop: agy opt-out attribute', __test.YIELD_ATTR === 'data-agy-mermaid-skip', __test.YIELD_ATTR)
+check('interop: agy opt-out value', __test.YIELD_VALUE === 'true', __test.YIELD_VALUE)
+const foreignState = ['data-agy-mermaid', 'data-agy-mermaid-sig', 'data-agy-mermaid-pending', 'data-agy-mermaid-view']
+check(
+  'interop: foreign state covers the card state',
+  foreignState.every((name) => __test.FOREIGN_STATE.includes(name)),
+  __test.FOREIGN_STATE.join(', '),
+)
+check('interop: foreign mount selector', __test.FOREIGN_MOUNT === '[data-agy-mermaid-svg]', __test.FOREIGN_MOUNT)
+check(
+  'interop: a claimed fence hides a late foreign card',
+  // The rule is a template literal in the stylesheet, so the built bundle keeps
+  // `${CLAIM}`; assert the source form rather than a resolved string.
+  read('src/client.js').includes('[${CLAIM}] [data-agy-mermaid-svg]')
+    || bundle.includes('[data-dsh-mermaid-claim] [data-agy-mermaid-svg]'),
+)
+for (const name of [...foreignState, __test.YIELD_ATTR]) {
+  check(`interop: ${name} is a foreign write`, __test.isForeignWrite(name) === true)
+}
+for (const name of ['class', 'data-dsh-mermaid-hidden', 'data-dsh-mermaid', null]) {
+  check(`interop: ${String(name)} is not a foreign write`, __test.isForeignWrite(name) === false)
+}
+
 // ---- 6. one Mermaid pin, vendored into the package -------------------------
 // The engine is not fetched at runtime: it ships inside the package. The pin
 // therefore lives in two places that must agree — the source constant (what

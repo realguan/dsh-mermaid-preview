@@ -2369,17 +2369,27 @@ const configFor = (scheme) => configForVariant(scheme, THEME_VARIANT)
  *    statement of the fence (`flowchart`, `sequenceDiagram`, …) decides. A
  *    surface that does print the info string (older layouts, the demo page) is
  *    still honored directly.
- * 3. The plugin appends its own holder as the block's **trailing** child and
+ * 3. A fence can also be recognized by another installed renderer: dsh has no
+ *    renderer registry, and dsh-agy-link draws `mermaid` fences with its own
+ *    card. One fence must still produce one card, so recognition doubles as
+ *    ownership — the fence is claimed synchronously, before this plugin's
+ *    settle window and before the engine loads, and the other renderer is told
+ *    to stand down through the opt-out attribute it already honors. A card it
+ *    drew before the claim landed is removed; a render it finishes afterwards
+ *    is caught by the observer. The claim is a pair of attributes on the
+ *    block, never a change to React's nodes, so stopping this plugin hands the
+ *    fence back.
+ * 4. The plugin appends its own holder as the block's **trailing** child and
  *    leaves every React-owned node in place. CSS lays the card out as a column
  *    with the holder first, so one plugin-owned header serves both views: the
  *    diagram card shows a type label and copy / source / zoom controls, and the
  *    source view is the original `<pre>` with the hidden attribute lifted. The
  *    shell's generic code banner is hidden with a reversible attribute (never
  *    by removing the node), so React always keeps its own DOM.
- * 4. Mermaid 11 (UMD, jsDelivr) is fetched once, lazily, only when the first
+ * 5. Mermaid 11 (UMD, jsDelivr) is fetched once, lazily, only when the first
  *    candidate fence appears. Renders are serialized so a message full of
  *    diagrams cannot block the main thread with parallel work.
- * 5. A diagram is always fit to the card's width: a wide one is scaled down
+ * 6. A diagram is always fit to the card's width: a wide one is scaled down
  *    until the whole diagram is visible instead of being cropped or scrolled
  *    sideways; a small-and-short one grows up to MAX_READING_SCALE; a tall one
  *    keeps 1:1 and lets the card grow taller. The canvas is not a scroll
@@ -2389,7 +2399,7 @@ const configFor = (scheme) => configForVariant(scheme, THEME_VARIANT)
  *    full-window viewer with a framed paper on a blurred mask, a floating
  *    toolbar, wheel zoom, drag-to-pan, fit-to-window, double-click 1:1, arrow
  *    keys and Esc.
- * 6. A render failure is never final. Streaming cuts a fence mid-statement
+ * 7. A render failure is never final. Streaming cuts a fence mid-statement
  *    whenever the model pauses for longer than the settle window, and a
  *    half-written diagram is a parse error, not a user error: the block retries
  *    with backoff, and only a fence whose text has stopped changing and still
@@ -2397,14 +2407,14 @@ const configFor = (scheme) => configForVariant(scheme, THEME_VARIANT)
  *    summary; the parser's own message stays one click away. New text on the
  *    same block clears the note and starts over — a block is never poisoned by
  *    one bad snapshot of itself.
- * 7. Theme switches repaint through `ctx.on('theme/change')`; UI copy comes from
+ * 8. Theme switches repaint through `ctx.on('theme/change')`; UI copy comes from
  *    the Client locale service (`ctx.get('locale')`), so it follows the
  *    interface language. A repaint closes the viewer, which would otherwise
  *    keep showing the previous theme's picture.
- * 8. Diagrams are drawn with a hand-built Mermaid theme (`THEMES` below): the
+ * 9. Diagrams are drawn with a hand-built Mermaid theme (`THEMES` below): the
  *    shell's own palette, type stack, and hairline geometry, so a diagram reads
  *    as part of dsh rather than a pasted widget.
- * 9. Every side effect — styles, observer, listeners, timers, script tag,
+ * 10. Every side effect — styles, observer, listeners, timers, script tag,
  *    injected DOM, the viewer — is owned by the plugin fiber and removed on
  *    stop/update.
  *
@@ -2598,6 +2608,51 @@ const HIDDEN = 'data-dsh-mermaid-hidden'
 const BANNER_HIDDEN = 'data-dsh-mermaid-banner'
 
 /**
+ * Attribute recording that this plugin owns the fence.
+ *
+ * dsh has no renderer registry: a client plugin takes a fence over by
+ * decorating the `.md-code-block` the Markdown renderer already produced.
+ * Anything else that also draws `mermaid` fences therefore draws this one too,
+ * and the reader sees two cards for one diagram. Ownership is the missing
+ * piece, and it has to be declared before the other renderer acts.
+ *
+ * The claim is written synchronously when a block is first scheduled —
+ * ahead of this plugin's own settle window and before the engine loads — and
+ * it is only ever a pair of attributes on the block: no React-owned node is
+ * touched, so stopping this plugin removes the claim and hands the fence back.
+ */
+const CLAIM = 'data-dsh-mermaid-claim'
+
+/**
+ * The other renderer's own opt-out.
+ *
+ * dsh-agy-link 0.6.x renders `mermaid` fences with a global scan whose selector
+ * skips `.md-code-block[data-agy-mermaid-skip="true"]`. Publishing that
+ * attribute is how this plugin tells it, in the protocol it already speaks,
+ * that the fence is taken. The pair is a contract with another package: change
+ * it only together with that package's scanner.
+ */
+const YIELD_ATTR = 'data-agy-mermaid-skip'
+const YIELD_VALUE = 'true'
+
+/**
+ * State the other renderer leaves on a block it drew, and the node it appends.
+ *
+ * `data-agy-mermaid="done"` also hides the block's source through that
+ * renderer's stylesheet, so it must go even when its card never appeared; the
+ * rest are its cache/ownership bookkeeping. A render that started before the
+ * claim can finish after it, so the observer watches these names and removes
+ * them again.
+ */
+const FOREIGN_STATE = [
+  'data-agy-mermaid',
+  'data-agy-mermaid-sig',
+  'data-agy-mermaid-pending',
+  'data-agy-mermaid-view',
+]
+const FOREIGN_MOUNT = '[data-agy-mermaid-svg]'
+
+/**
  * Icon artwork for the plugin's own controls. 16px viewBox, `currentColor`,
  * 1px strokes — the same grammar as the shell's product icon set, so the card
  * toolbar reads as native chrome. Paths are derived from the DeepSeek Harness
@@ -2764,6 +2819,14 @@ const messageOf = (error) => {
   const text = String(error)
   return text === '' ? 'unknown error' : text
 }
+
+/**
+ * Answer whether an attribute write on a block belongs to the other renderer's
+ * hand-off protocol — its opt-out marker or the state it leaves behind.
+ * @param name - the attribute name from a mutation record.
+ * @returns true for the names the ownership observer has to act on.
+ */
+const isForeignWrite = (name) => name === YIELD_ATTR || FOREIGN_STATE.includes(name)
 
 const __plugin =  {
   name: PLUGIN_ID,
@@ -2941,6 +3004,10 @@ const __plugin =  {
          attribute from the original body. */
       [data-dsh-mermaid-banner] { display: none !important; }
       [${HIDDEN}] { display: none !important; }
+      /* A claimed fence is ours even before the other renderer's card has been
+         swept out of the DOM: if one arrives late, keep it invisible instead of
+         flashing a second diagram for a frame. */
+      [${CLAIM}] [data-agy-mermaid-svg] { display: none !important; }
       /* The holder is appended after React's body, so the card is laid out as
          a column with the holder ordered first: one header for both views
          instead of a second toolbar underneath the code. */
@@ -3593,6 +3660,65 @@ const __plugin =  {
     const isMermaidFence = (block, code) => (
       bannerLabel(block) === LANGUAGE || opensDiagram(code)
     )
+
+    /**
+     * Remove the other renderer's decoration from a fence this plugin owns.
+     *
+     * There are only two things to undo: the state attributes it writes on the
+     * block, and the container it appends (with its card chrome inside). Both
+     * belong to that renderer, never to React — the mount is created by its
+     * scan, and its own cleanup path removes exactly this kind of node — so
+     * deleting them is the reversible half of the hand-off. The attribute
+     * removal matters even when no mount is found: `data-agy-mermaid="done"`
+     * makes its stylesheet hide the source while its card is shown.
+     *
+     * @param block - the `.md-code-block` this plugin claimed.
+     * @returns true when anything was removed.
+     */
+    const releaseForeign = (block) => {
+      let changed = false
+      for (const name of FOREIGN_STATE) {
+        if (!block.hasAttribute(name)) continue
+        block.removeAttribute(name)
+        changed = true
+      }
+      for (const mount of block.querySelectorAll(FOREIGN_MOUNT)) {
+        mount.remove()
+        changed = true
+      }
+      return changed
+    }
+
+    /**
+     * Take ownership of one fence.
+     *
+     * This runs synchronously, from the observer's scheduling pass or from
+     * `renderBlock` for a fence that only became a diagram while streaming. It
+     * is deliberately ahead of the settle window and of the engine load: the
+     * other renderer debounces too, and whoever recognizes the fence first has
+     * to be the one that also tells the other to stand down. Otherwise both
+     * draw, and the reader gets a second card that no later pass knows to
+     * remove.
+     *
+     * The function is idempotent. Once claimed, the common path is two
+     * attribute *reads*; detection runs only for a block that does not carry
+     * the claim yet.
+     *
+     * @param block - a `.md-code-block`.
+     * @param code - its source, when the caller already read it.
+     * @returns true when the block is a Mermaid fence owned by this plugin.
+     */
+    const claimBlock = (block, code = undefined) => {
+      if (state.disposed || !block.isConnected) return false
+      if (block.getAttribute(CLAIM) !== '1') {
+        const source = code ?? sourceOf(block)
+        if (source === null || !isMermaidFence(block, source)) return false
+        block.setAttribute(CLAIM, '1')
+      }
+      if (block.getAttribute(YIELD_ATTR) !== YIELD_VALUE) block.setAttribute(YIELD_ATTR, YIELD_VALUE)
+      releaseForeign(block)
+      return true
+    }
 
     /**
      * Hand the main thread back to the browser for one turn.
@@ -4804,6 +4930,10 @@ const __plugin =  {
       if (state.disposed || !block.isConnected) return
       const code = sourceOf(block)
       if (code === null || !isMermaidFence(block, code)) return
+      // A fence that only turned into a diagram while streaming reaches this
+      // point after the other renderer's shorter debounce. Claiming here still
+      // leaves one card: any early card is removed before this one is built.
+      claimBlock(block, code)
       const record = ensureRecord(block)
       if (!force && record.code === code && (record.done || record.failed || record.pending)) return
       if (record.code !== code) {
@@ -4842,6 +4972,12 @@ const __plugin =  {
     const schedule = (block, delay = SETTLE_MS, force = false) => {
       if (state.disposed || !block.isConnected) return
       prefetchEngine(block)
+      // Claim before the settle window, not after it. The other renderer in
+      // this page debounces for less time than we do, so waiting for the quiet
+      // period means it has already started painting a second card. A claim is
+      // cheap (a text read and two attributes) and idempotent; a fence that is
+      // still streaming stays unclaimed until `renderBlock` sees a full one.
+      claimBlock(block)
       const pending = state.timers.get(block)
       if (pending !== undefined) window.clearTimeout(pending)
       state.timers.set(block, window.setTimeout(() => {
@@ -4860,7 +4996,9 @@ const __plugin =  {
 
     const scan = (root) => {
       if (root === null || typeof root.querySelectorAll !== 'function') return
-      for (const block of root.querySelectorAll('.md-code-block')) schedule(block)
+      for (const block of root.querySelectorAll('.md-code-block')) {
+        schedule(block)
+      }
     }
 
     /**
@@ -4912,17 +5050,37 @@ const __plugin =  {
         // inside the holder would schedule a render of the fence it belongs to.
         if (element !== null && typeof element.closest === 'function'
           && element.closest('[data-dsh-mermaid-holder], [data-dsh-mermaid-zoom], [data-dsh-mermaid-theme-menu]') !== null) continue
+        // Resolve the owning block once: an attribute write, a text edit and a
+        // late mount all have to be traced to the same fence.
+        const owner = element !== null && typeof element.closest === 'function'
+          ? element.closest('.md-code-block')
+          : null
         if (mutation.type === 'attributes') {
           const name = mutation.attributeName
           if (name === HIDDEN || (typeof name === 'string' && name.startsWith('data-dsh-mermaid'))) continue
+          // The other renderer wrote after the claim — it finished a render
+          // that had started before the hand-off, or something cleared its
+          // opt-out. Only protocol names reach this branch (see attributeFilter
+          // on observe), so unrelated attribute writes stay out of this path.
+          if (owner !== null && owner.getAttribute(CLAIM) === '1' && isForeignWrite(name)) {
+            if (name !== YIELD_ATTR) owner.setAttribute(YIELD_ATTR, YIELD_VALUE)
+            releaseForeign(owner)
+            continue
+          }
+          // Not owned (yet): fall through, so the settle pass can claim it.
         }
-        if (element !== null && typeof element.closest === 'function') {
-          const owner = element.closest('.md-code-block')
-          if (owner !== null) schedule(owner)
-        }
+        if (owner !== null) schedule(owner)
         for (const node of mutation.addedNodes) {
           if (node.nodeType !== 1) continue
           if (typeof node.closest === 'function' && node.closest('[data-dsh-mermaid-holder], [data-dsh-mermaid-zoom], [data-dsh-mermaid-theme-menu]') !== null) continue
+          // A card that lands after the hand-off is removed instead of
+          // scanned: briefly showing two diagrams is the very thing the claim
+          // exists to prevent.
+          if (owner !== null && owner.getAttribute(CLAIM) === '1'
+            && typeof node.matches === 'function' && node.matches(FOREIGN_MOUNT)) {
+            node.remove()
+            continue
+          }
           if (typeof node.matches === 'function' && node.matches('.md-code-block')) schedule(node)
           else scan(node)
         }
@@ -4937,7 +5095,16 @@ const __plugin =  {
       for (const stale of document.querySelectorAll(
         '[id^="ddsh-mermaid-preview-"], [id^="idsh-mermaid-preview-"]',
       )) stale.remove()
-      observer.observe(target, { childList: true, subtree: true, characterData: true })
+      observer.observe(target, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        // Ownership is a hand-off with another renderer, so the write that
+        // resolves the race can arrive after this plugin's first pass. The
+        // filter keeps that watch to the protocol's own attributes.
+        attributes: true,
+        attributeFilter: [YIELD_ATTR, ...FOREIGN_STATE],
+      })
       scan(target)
       return () => {
         state.disposed = true
@@ -4969,6 +5136,13 @@ const __plugin =  {
         state.records.clear()
         for (const block of document.querySelectorAll('.md-code-block[data-dsh-mermaid]')) {
           delete block.dataset.dshMermaid
+        }
+        // Hand every claimed fence back. Leaving the claim behind would make
+        // the other renderer skip these blocks forever, so uninstalling this
+        // plugin would silently take diagrams away instead of returning them.
+        for (const block of document.querySelectorAll(`[${CLAIM}]`)) {
+          block.removeAttribute(CLAIM)
+          block.removeAttribute(YIELD_ATTR)
         }
         for (const el of document.querySelectorAll(`[${HIDDEN}]`)) el.removeAttribute(HIDDEN)
         for (const el of document.querySelectorAll(`[${BANNER_HIDDEN}]`)) el.removeAttribute(BANNER_HIDDEN)
